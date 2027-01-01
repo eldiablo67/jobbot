@@ -103,7 +103,8 @@ class FormsSession:
             config.PROFILE_DIR,
             headless=config.HEADLESS,
             viewport={"width": 1280, "height": 900},
-            args=["--no-sandbox"],
+            args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+            ignore_default_args=["--enable-automation"],
         )
         wait(1, 2)
 
