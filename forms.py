@@ -11,6 +11,7 @@ from playwright.sync_api import sync_playwright
 
 import config
 import guard
+import llm
 
 CONTINUE_TEXTS = [
     "Continue",
@@ -217,6 +218,50 @@ class FormsSession:
                 continue
         return None
 
+    def _ai_button(self, page, goal):
+        """When fixed button names do not match the page, ask Gemini which to click."""
+        texts = []
+        try:
+            els = page.locator("button, a, [role='button'], input[type='submit']")
+            for i in range(min(els.count(), 120)):
+                el = els.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    raw = el.inner_text() or el.get_attribute("value") or ""
+                    text = " ".join(raw.split())[:80]
+                except Exception:
+                    continue
+                if text and text not in texts:
+                    texts.append(text)
+        except Exception:
+            pass
+        if not texts:
+            return None
+        print("  [ai] asking Gemini which button to click...")
+        picks = llm.pick(
+            "You are filling a job application form on Indeed. Which button will "
+            f"{goal}? Do not pick Apply (we are already in the form), sign in, "
+            "back, or cancel.",
+            texts,
+        )
+        for i in picks:
+            text = texts[i]
+            print(f"  [ai] Gemini picked: {text!r}")
+            try:
+                loc = page.get_by_role("button", name=text)
+                if loc.count() and loc.first.is_visible():
+                    return loc.first
+            except Exception:
+                pass
+            try:
+                loc = page.get_by_text(text, exact=True)
+                if loc.count() and loc.first.is_visible():
+                    return loc.first
+            except Exception:
+                pass
+        return None
+
     def fill_steps(self, page, profile, letter):
         """Fill fields and click Continue/Next until the final Submit button shows."""
         for step in range(config.MAX_APPLY_STEPS):
@@ -236,6 +281,8 @@ class FormsSession:
 
             cont = self._button(page, CONTINUE_TEXTS)
             if cont is None:
+                cont = self._ai_button(page, "go to the next step of the application")
+            if cont is None:
                 return ("no_button", "no Continue/Next/Submit button found")
             cont.click()
             wait(1.5, 3)
@@ -250,6 +297,8 @@ class FormsSession:
             if why:
                 return ("blocked", why)
         btn = self._button(page, SUBMIT_TEXTS)
+        if btn is None:
+            btn = self._ai_button(page, "submit the completed job application")
         if btn is None:
             return ("no_button", "no Submit button found")
         btn.click()
