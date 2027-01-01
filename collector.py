@@ -171,7 +171,8 @@ def collect(max_jobs=None, searches=None):
             config.PROFILE_DIR,
             headless=config.HEADLESS,
             viewport={"width": 1280, "height": 900},
-            args=["--no-sandbox"],
+            args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+            ignore_default_args=["--enable-automation"],
         )
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
