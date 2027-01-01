@@ -182,7 +182,7 @@ def collect(max_jobs=None, searches=None):
 
                 why = blocked_reason(page)
                 if why:
-                    if not ask_user_to_unblock(page, why, page.url):
+                    if not ask_user_to_unblock(page, why, search_url(keywords, location)):
                         return saved
 
                 links = job_links(page)
