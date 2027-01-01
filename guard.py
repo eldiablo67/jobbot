@@ -99,12 +99,32 @@ def save_screen(page):
         pass
 
 
+def _why_still_blocked(page, tries=4):
+    """Check again a few times. Cloudflare can need a few seconds to clear."""
+    why = needs_you(page)
+    for _ in range(tries):
+        if not why:
+            return None
+        wait(2, 3)
+        why = needs_you(page)
+    return why
+
+
+def _on_login_page(page):
+    try:
+        url = page.url.lower()
+    except Exception:
+        return False
+    return "/login" in url or "/auth" in url or "/checkpoint" in url
+
+
 def pause_for_user(page, why, reload_url=None):
     """Keep the browser open until you fix it on the bot's screen.
 
-    reload_url: open this page again after you press Enter (use it when the
-    page itself is a login wall). Leave it None on a form, so you keep the
-    answers already typed.
+    reload_url: go back to this page only if you are still on a login page
+    after you press Enter. On a captcha or security check, keep the page you
+    passed. Reloading it would start a new check.
+    Leave reload_url None on a form, so you keep the answers already typed.
     Returns True when the page looks fine, False if Terminal input is closed.
     """
     while True:
@@ -116,14 +136,20 @@ def pause_for_user(page, why, reload_url=None):
             input("Then press Enter here to continue: ")
         except EOFError:
             return False
-        if reload_url:
+        wait(2, 4)
+        why = _why_still_blocked(page)
+        if not why:
+            print("Good, we are in. Continuing...")
+            return True
+        if reload_url and _on_login_page(page):
+            # Login page is still open. Go back to the search or job page.
             try:
                 page.goto(reload_url, wait_until="domcontentloaded")
             except Exception:
                 pass
-        wait(2, 4)
-        why = needs_you(page)
-        if not why:
-            print("Good, we are in. Continuing...")
-            return True
+            wait(2, 4)
+            why = _why_still_blocked(page)
+            if not why:
+                print("Good, we are in. Continuing...")
+                return True
         print("Still blocked. Try again on the bot's screen.")
