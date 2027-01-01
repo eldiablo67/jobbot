@@ -312,15 +312,95 @@ DESCRIPTION_SELECTORS = [
     "[class*='jobDescription']",
 ]
 
+TITLE_SELECTORS = [
+    "h1[data-testid='jobsearch-JobInfoHeader-title']",
+    "h1.jobsearch-JobInfoHeader-title",
+    "[data-testid='jobsearch-JobInfoHeader-title']",
+    "[data-testid='jobTitle']",
+    "h1",
+    "h2.jobsearch-JobInfoHeader-title",
+    "[class*='JobInfoHeader-title']",
+]
+
+COMPANY_SELECTORS = [
+    "[data-testid='inlineHeader-companyName'] a",
+    "[data-testid='inlineHeader-companyName']",
+    "[data-testid='company-name']",
+    "[data-testid='companyName']",
+    ".jobsearch-InlineCompanyRating-companyHeader a",
+    ".jobsearch-InlineCompanyRating-companyHeader",
+    "[class*='companyName']",
+]
+
+# Parts of a job page that hold only this job (not the other job cards).
+TEXT_CONTAINERS = [
+    "#jobsearch-ViewJobLayout-jobDisplay",
+    "[data-testid='jobview']",
+    ".jobsearch-RightPane",
+    ".jobsearch-JobComponent",
+    "#mosaic-jobFullView-desktop",
+    "main",
+]
+
+
+def clean_text(value):
+    return " ".join((value or "").split()).strip()
+
+
+def first_text(page, selectors):
+    for sel in selectors:
+        try:
+            el = page.locator(sel).first
+            if el.count():
+                text = clean_text(el.inner_text())
+                if text:
+                    return text
+        except Exception:
+            continue
+    return ""
+
+
+def title_from_page_title(page):
+    """Indeed page titles look like 'Job Title - Company - Indeed'."""
+    try:
+        raw = clean_text(page.title())
+    except Exception:
+        return "", ""
+    raw = re.sub(r"\s*[\|\-\u2013\u2014]\s*Indeed.*$", "", raw, flags=re.I).strip()
+    parts = [p.strip() for p in re.split(r"\s+[-\u2013\u2014|]\s+", raw) if p.strip()]
+    if not parts:
+        return "", ""
+    if parts[0].lower() in ("not found", "indeed", "jobs", "job search", "search results"):
+        return "", ""
+    title = parts[0]
+    company = parts[1] if len(parts) > 1 else ""
+    return title, company
+
+
+def ai_job_header(text):
+    """Ask Gemini for the job title and company from the top of the job page."""
+    try:
+        data = llm.ask_json(
+            "Here is the text from the top of an Indeed job page:\n\n"
+            + text[:2500]
+            + "\n\nReply with only JSON: "
+            '{"title": "job title", "company": "company name"}',
+            system=(
+                "You read an Indeed job page and return the job title and company. "
+                "Use only text from the page. Use empty strings if they are not there."
+            ),
+        )
+    except Exception as exc:
+        print(f"  [ai] could not read the job title: {exc}")
+        return "", ""
+    title = clean_text(str(data.get("title", "")))
+    company = clean_text(str(data.get("company", "")))
+    return title, company
+
 
 def read_job(page):
-    title_el = page.locator("h1").first
-    title = title_el.inner_text().strip() if title_el.count() else "unknown"
-
-    company_el = page.locator(
-        "[data-testid='inlineHeader-companyName'], [data-testid='company-name']"
-    ).first
-    company = company_el.inner_text().strip() if company_el.count() else "unknown"
+    title = first_text(page, TITLE_SELECTORS)
+    company = first_text(page, COMPANY_SELECTORS)
 
     description = ""
     for sel in DESCRIPTION_SELECTORS:
@@ -346,7 +426,20 @@ def read_job(page):
 
     if not description:
         # Last try: use the page text, but not if it is a block or 404 page.
-        text = page_text(page, 6000)
+        # First look in the part of the page that holds only this job.
+        text = ""
+        for sel in TEXT_CONTAINERS:
+            try:
+                el = page.locator(sel).first
+                if el.count():
+                    candidate = clean_text(el.inner_text())
+                    if len(candidate) > 400:
+                        text = candidate[:6000]
+                        break
+            except Exception:
+                continue
+        if not text:
+            text = page_text(page, 6000)
         low = text.lower()
         bad = (
             "we can't find this page",
@@ -358,7 +451,17 @@ def read_job(page):
         if len(text) > 400 and not any(part in low for part in bad):
             description = text
 
-    return title, company, description
+    if not title or not company:
+        t2, c2 = title_from_page_title(page)
+        title = title or t2
+        company = company or c2
+    if (not title or not company) and description:
+        # Fixed names did not match the page. Gemini reads the top of the page.
+        t3, c3 = ai_job_header(page_text(page, 2500))
+        title = title or t3
+        company = company or c3
+
+    return title or "unknown", company or "unknown", description
 
 
 def open_job_post(page, link):
