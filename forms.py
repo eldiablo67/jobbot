@@ -98,6 +98,7 @@ class FormsSession:
     def start(self):
         if self.ctx is not None:
             return
+        config.unlock_profile()
         self._pw = sync_playwright().start()
         self.ctx = self._pw.chromium.launch_persistent_context(
             config.PROFILE_DIR,
