@@ -340,6 +340,13 @@ def build_graph():
 if __name__ == "__main__":
     ask_user()
 
+    print("\nOpen http://localhost:6080/vnc.html in your browser now.")
+    print("That page is the bot's screen. A Chrome window opens there during the run.")
+    try:
+        input("Press Enter here when that page is open: ")
+    except EOFError:
+        pass
+
     graph = build_graph()
     try:
         result = graph.invoke(
