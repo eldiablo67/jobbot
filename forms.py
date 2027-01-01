@@ -144,9 +144,16 @@ class FormsSession:
                     old_count = len(self.ctx.pages)
                     btn.click()
                     wait(2, 4)
-                    if len(self.ctx.pages) > old_count:
-                        return self.ctx.pages[-1]
-                    return page
+                    target = self.ctx.pages[-1] if len(self.ctx.pages) > old_count else page
+                    why = self.blocked_reason(target)
+                    if why:
+                        # A sign-in window opened. Wait here until you sign in.
+                        if not self.pause_for_user(target, why):
+                            return target
+                        why = self.blocked_reason(target)
+                        if why:
+                            return target
+                    return target
             except Exception:
                 continue
         return page
@@ -247,7 +254,11 @@ class FormsSession:
         wait(2, 4)
         why = self.blocked_reason(page)
         if why:
-            return ("blocked", why)
+            if not self.pause_for_user(page, why):
+                return ("blocked", why)
+            why = self.blocked_reason(page)
+            if why:
+                return ("blocked", why)
         return ("submitted", None)
 
 
