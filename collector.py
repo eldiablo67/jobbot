@@ -164,6 +164,7 @@ def collect(max_jobs=None, searches=None):
     limit = max_jobs or config.MAX_PER_RUN
     searches = searches or config.SEARCHES
     init_db()
+    config.unlock_profile()
     saved = 0
 
     with sync_playwright() as p:
