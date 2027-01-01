@@ -66,6 +66,26 @@ def page_text(page, limit=500):
     return " ".join(text.split())[:limit]
 
 
+def is_job_link(url):
+    """Keep only links to a real job post. Drop salary pages, log in, ads."""
+    if not url:
+        return False
+    low = url.lower()
+    bad = (
+        "secure.indeed.com",
+        "/auth",
+        "/login",
+        "/career/",
+        "/salaries",
+        "/cmp/",
+        "/rc/clk",
+        "/pagead/",
+    )
+    if any(part in low for part in bad):
+        return False
+    return "viewjob" in low or re.search(r"[?&]jk=", low) is not None
+
+
 def job_links(page):
     found = []
     for sel in LINK_SELECTORS:
@@ -79,7 +99,7 @@ def job_links(page):
                 full = full_link(links.nth(i).get_attribute("href"))
             except Exception:
                 continue
-            if full and full not in found:
+            if full and is_job_link(full) and full not in found:
                 found.append(full)
     if not found:
         # Job cards may have the job id in a data attribute only.
