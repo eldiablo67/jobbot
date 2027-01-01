@@ -27,9 +27,20 @@ AUTO_SUBMIT = True
 # Max applications per run. Keep it small.
 DAILY_SUBMIT_CAP = 20
 
-# Gemini free key. Set it in your terminal:
-#   export GEMINI_API_KEY="your-key"
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+# Gemini free key. Two ways to save it:
+#   1) Put the key in a file named gemini_key.txt next to this file.
+#   2) Or set it in your terminal: export GEMINI_API_KEY="your-key"
+def _get_key():
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    key_file = HERE / "gemini_key.txt"
+    if key_file.exists():
+        return key_file.read_text().strip()
+    return ""
+
+
+GEMINI_API_KEY = _get_key()
 GEMINI_MODEL = "gemini-2.5-flash"
 
 # Local model name (used by the old matcher.py). Install: ollama pull qwen3:4b
@@ -46,6 +57,7 @@ PROFILE_DIR = str(HERE / "browser_profile")
 HEADLESS = False
 
 PROFILE_PATH = HERE / "profile.txt"
+KEY_FILE = HERE / "gemini_key.txt"
 
 # Your resume file to upload on the form. Put the file here and use its name.
 # PDF or DOCX. Example: HERE / "resume.pdf"
