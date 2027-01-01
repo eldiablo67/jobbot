@@ -10,6 +10,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 import config
+import guard
 
 CONTINUE_TEXTS = [
     "Continue",
@@ -33,16 +34,6 @@ APPLY_SELECTORS = [
     "button:has-text('Apply')",
     "a:has-text('Apply')",
 ]
-
-BLOCK_WORDS = (
-    "captcha",
-    "verify you are human",
-    "unusual traffic",
-    "security check",
-    "enter your password",
-    "sign in to continue",
-)
-
 
 def wait(a=1.0, b=2.5, verbose=True):
     time.sleep(random.uniform(a, b))
@@ -128,23 +119,20 @@ class FormsSession:
             self.pages = {}
 
     def blocked_reason(self, page):
-        url = page.url.lower()
-        if "/login" in url or "/auth" in url:
-            return "login page"
-        try:
-            body = page.locator("body").inner_text(timeout=5000)[:4000].lower()
-        except Exception:
-            return None
-        for word in BLOCK_WORDS:
-            if word in body:
-                return word
-        return None
+        return guard.needs_you(page)
+
+    def pause_for_user(self, page, why, reload_url=None):
+        """Wait while you log in or solve a captcha on the bot's screen."""
+        return guard.pause_for_user(page, why, reload_url)
 
     def open_job(self, url):
         self.start()
         page = self.ctx.new_page()
         page.goto(url, wait_until="domcontentloaded")
         wait(1.5, 3)
+        why = self.blocked_reason(page)
+        if why:
+            self.pause_for_user(page, why, url)
         return page
 
     def click_apply(self, page):
@@ -225,7 +213,11 @@ class FormsSession:
         for step in range(config.MAX_APPLY_STEPS):
             why = self.blocked_reason(page)
             if why:
-                return ("blocked", why)
+                if not self.pause_for_user(page, why):
+                    return ("blocked", why)
+                why = self.blocked_reason(page)
+                if why:
+                    return ("blocked", why)
 
             self.fill_page(page, profile, letter)
 
@@ -243,7 +235,11 @@ class FormsSession:
     def click_submit(self, page):
         why = self.blocked_reason(page)
         if why:
-            return ("blocked", why)
+            if not self.pause_for_user(page, why):
+                return ("blocked", why)
+            why = self.blocked_reason(page)
+            if why:
+                return ("blocked", why)
         btn = self._button(page, SUBMIT_TEXTS)
         if btn is None:
             return ("no_button", "no Submit button found")
