@@ -1,0 +1,11 @@
+# Personal stuff. Keep on your Mac, do not save to GitHub.
+browser_profile/
+letters/
+jobs.db
+profile.txt
+resume.pdf
+resume.docx
+
+# Python junk
+__pycache__/
+*.pyc

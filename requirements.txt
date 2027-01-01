@@ -1,0 +1,4 @@
+playwright
+ollama
+langgraph
+langchain-google-genai
