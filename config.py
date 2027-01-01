@@ -41,7 +41,9 @@ def _get_key():
 
 
 GEMINI_API_KEY = _get_key()
-GEMINI_MODEL = "gemini-2.5-flash"
+# Backup model name. The bot asks Google for the best model your key can use
+# and switches to another one if Google says a model is gone.
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 # Local model name (used by the old matcher.py). Install: ollama pull qwen3:4b
 MODEL = "qwen3:4b"
