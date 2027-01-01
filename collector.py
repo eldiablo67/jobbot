@@ -9,6 +9,7 @@ import urllib.parse
 from playwright.sync_api import sync_playwright
 
 import config
+import guard
 from db import init_db, upsert_job
 
 BASE = "https://www.indeed.com"
@@ -27,36 +28,12 @@ def wait(a=1.5, b=3.5):
 
 def blocked_reason(page):
     """Return why the page needs you, or None if it looks fine."""
-    url = page.url.lower()
-    if "/login" in url or "/auth" in url:
-        return "login page"
-    try:
-        body = page.locator("body").inner_text(timeout=5000)[:3000].lower()
-    except Exception:
-        return None
-    for word in ("captcha", "verify you are human", "unusual traffic", "security check"):
-        if word in body:
-            return word
-    return None
+    return guard.needs_you(page)
 
 
 def ask_user_to_unblock(page, why, url=None):
     """Keep the browser open and let the user log in or solve the check by hand."""
-    while True:
-        print(f"PAUSED: hit {why}.")
-        print("Look at the bot's screen: http://localhost:6080/vnc.html")
-        print("Log in to Indeed (or solve the check) on that screen by hand.")
-        try:
-            input("Then press Enter here to continue: ")
-        except EOFError:
-            return False
-        if url:
-            page.goto(url, wait_until="domcontentloaded")
-        wait(2, 4)
-        why = blocked_reason(page)
-        if not why:
-            print("Good, we are in. Continuing...")
-            return True
+    return guard.pause_for_user(page, why, url)
 
 
 LINK_SELECTORS = [

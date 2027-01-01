@@ -1,0 +1,93 @@
+"""Detect login walls, captcha, and security checks. Pause and let you fix them.
+
+When the bot hits one of these, it stops and waits. You log in or solve the
+captcha on the bot's screen (http://localhost:6080/vnc.html), then press Enter
+in Terminal. The bot checks again and continues.
+"""
+
+import random
+import time
+
+CAPTCHA_SELECTORS = [
+    "iframe[src*='captcha']",
+    "iframe[title*='captcha' i]",
+    "iframe[title*='challenge' i]",
+    "[id*='captcha' i]",
+    "[class*='captcha' i]",
+    "iframe[src*='challenges.cloudflare.com']",
+]
+
+BLOCK_WORDS = (
+    "captcha",
+    "verify you are human",
+    "are you a robot",
+    "i'm not a robot",
+    "confirm you are human",
+    "human verification",
+    "verify yourself",
+    "press and hold",
+    "unusual traffic",
+    "security check",
+    "checking if you are human",
+    "performing security verification",
+    "enter your password",
+    "sign in to continue",
+)
+
+
+def wait(a=1.0, b=2.5, verbose=True):
+    time.sleep(random.uniform(a, b))
+
+
+def needs_you(page):
+    """Return why the page needs you, or None if it looks fine."""
+    try:
+        url = page.url.lower()
+    except Exception:
+        url = ""
+    if "/login" in url or "/auth" in url or "/checkpoint" in url:
+        return "login page"
+    for sel in CAPTCHA_SELECTORS:
+        try:
+            el = page.locator(sel).first
+            if el.count() and el.is_visible():
+                return "captcha"
+        except Exception:
+            continue
+    try:
+        body = page.locator("body").inner_text(timeout=5000)[:4000].lower()
+    except Exception:
+        return None
+    for word in BLOCK_WORDS:
+        if word in body:
+            return word
+    return None
+
+
+def pause_for_user(page, why, reload_url=None):
+    """Keep the browser open until you fix it on the bot's screen.
+
+    reload_url: open this page again after you press Enter (use it when the
+    page itself is a login wall). Leave it None on a form, so you keep the
+    answers already typed.
+    Returns True when the page looks fine, False if Terminal input is closed.
+    """
+    while True:
+        print(f"PAUSED: hit {why}.")
+        print("Look at the bot's screen: http://localhost:6080/vnc.html")
+        print("Log in to Indeed or solve the captcha there by hand.")
+        try:
+            input("Then press Enter here to continue: ")
+        except EOFError:
+            return False
+        if reload_url:
+            try:
+                page.goto(reload_url, wait_until="domcontentloaded")
+            except Exception:
+                pass
+        wait(2, 4)
+        why = needs_you(page)
+        if not why:
+            print("Good, we are in. Continuing...")
+            return True
+        print("Still blocked. Try again on the bot's screen.")
