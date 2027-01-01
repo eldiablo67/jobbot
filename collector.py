@@ -27,6 +27,114 @@ def wait(a=1.5, b=3.5):
     time.sleep(random.uniform(a, b))
 
 
+WHAT_BOXES = [
+    "input#text-input-what",
+    "input[id*='text-input-what']",
+    "input[name='q']",
+    "input[aria-label*='what' i]",
+    "input[aria-label*='job title' i]",
+    "input[placeholder*='job title' i]",
+    "input[placeholder*='what' i]",
+    "input[type='search']",
+]
+
+WHERE_BOXES = [
+    "input#text-input-where",
+    "input[id*='text-input-where']",
+    "input[name='l']",
+    "input[aria-label*='where' i]",
+    "input[placeholder*='city' i]",
+    "input[placeholder*='location' i]",
+]
+
+
+def first_visible(page, selectors):
+    for sel in selectors:
+        try:
+            el = page.locator(sel).first
+            if el.count() and el.is_visible():
+                return el
+        except Exception:
+            continue
+    return None
+
+
+def type_in_search_bar(page, keywords, location):
+    """Type the job and place into Indeed's search boxes and press Enter."""
+    what = first_visible(page, WHAT_BOXES)
+    where = first_visible(page, WHERE_BOXES)
+    if what is None:
+        # Last try: use the first visible text boxes on the page.
+        boxes = page.locator("input[type='text'], input[type='search'], input:not([type])")
+        visible = []
+        for i in range(boxes.count()):
+            try:
+                box = boxes.nth(i)
+                if box.is_visible():
+                    visible.append(box)
+            except Exception:
+                continue
+        if not visible:
+            return False
+        what = visible[0]
+        if where is None and len(visible) > 1:
+            where = visible[1]
+    try:
+        what.click()
+        what.fill("")
+        what.type(keywords, delay=35)
+        if where is not None:
+            where.click()
+            where.fill("")
+            if location:
+                where.type(location, delay=35)
+        wait(0.6, 1.4)
+        if where is not None and location:
+            where.press("Enter")
+        else:
+            what.press("Enter")
+        return True
+    except Exception as exc:
+        print(f"  could not use the search bar: {exc}")
+        return False
+
+
+def do_search(page, keywords, location):
+    """Open Indeed and search from the search bar. Return the results page URL.
+
+    Falls back to the search link if the bar is missing. Returns None if the
+    user stopped at a block screen.
+    """
+    search = search_url(keywords, location)
+    page.goto(BASE + "/", wait_until="domcontentloaded")
+    wait(2, 4)
+    why = blocked_reason(page)
+    if why:
+        if not ask_user_to_unblock(page, why, page.url):
+            return None
+
+    if type_in_search_bar(page, keywords, location):
+        wait(3, 5)
+        why = blocked_reason(page)
+        if why:
+            if not ask_user_to_unblock(page, why, page.url):
+                return None
+        if job_links(page) or "/jobs" in page.url or "viewjob" in page.url:
+            print(f"  searched from the search bar (site: {site_base(page)})")
+            return page.url
+        print("  search bar did not show job results. Trying the search link...")
+    else:
+        print("  could not find the search bar. Trying the search link...")
+
+    page.goto(search, wait_until="domcontentloaded")
+    wait(2, 4)
+    why = blocked_reason(page)
+    if why:
+        if not ask_user_to_unblock(page, why, search):
+            return None
+    return page.url
+
+
 def blocked_reason(page):
     """Return why the page needs you, or None if it looks fine."""
     return guard.needs_you(page)
@@ -279,7 +387,7 @@ def open_job_post(page, link):
 
 
 def save_job(page, link, saved, limit):
-    """Try one link. Return the new saved count, or None if the user stopped."""
+    """Try one link. Return the new saved count."""
     print(f"  open: {link}")
     title, company, description = open_job_post(page, link)
     if title is None:
@@ -316,16 +424,11 @@ def collect(max_jobs=None, searches=None):
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
             for keywords, location in searches:
-                search = search_url(keywords, location)
                 before = saved
                 print(f"Search: {keywords!r} in {location!r}")
-                page.goto(search, wait_until="domcontentloaded")
-                wait(2, 4)
-
-                why = blocked_reason(page)
-                if why:
-                    if not ask_user_to_unblock(page, why, search):
-                        return saved
+                search = do_search(page, keywords, location)
+                if search is None:
+                    return saved
 
                 links = job_links(page)
                 if not links:
