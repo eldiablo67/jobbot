@@ -12,8 +12,8 @@ def get_llm(temperature=0.0):
     key = config.GEMINI_API_KEY or os_environ_key()
     if not key:
         raise RuntimeError(
-            "Missing GEMINI_API_KEY. In your terminal run: "
-            'export GEMINI_API_KEY="your-key"'
+            "Missing Gemini key. Put it in gemini_key.txt next to the bot, "
+            "or set GEMINI_API_KEY in your terminal."
         )
     return ChatGoogleGenerativeAI(
         model=config.GEMINI_MODEL,
