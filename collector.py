@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 
 import config
 import guard
+import llm
 from db import init_db, upsert_job
 
 BASE = "https://www.indeed.com"
@@ -46,7 +47,18 @@ LINK_SELECTORS = [
 ]
 
 
-def full_link(href):
+def site_base(page):
+    """Use the same Indeed site the page is on (for example ca.indeed.com)."""
+    try:
+        parts = urllib.parse.urlparse(page.url)
+        if parts.scheme in ("http", "https") and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}"
+    except Exception:
+        pass
+    return BASE
+
+
+def full_link(href, base=BASE):
     if not href:
         return None
     if href.startswith("http"):
@@ -54,7 +66,7 @@ def full_link(href):
     if href.startswith("//"):
         return "https:" + href
     if href.startswith("/"):
-        return BASE + href
+        return base + href
     return None
 
 
@@ -64,6 +76,19 @@ def page_text(page, limit=500):
     except Exception:
         return ""
     return " ".join(text.split())[:limit]
+
+
+def job_key(url):
+    match = re.search(r"[?&]jk=([^&#]+)", url or "")
+    return match.group(1) if match else None
+
+
+def canonical_job_url(url, base):
+    """Drop tracking junk and keep a clean job link on the same Indeed site."""
+    key = job_key(url)
+    if key:
+        return f"{base}/viewjob?jk={key}"
+    return url
 
 
 def is_job_link(url):
@@ -87,7 +112,9 @@ def is_job_link(url):
 
 
 def job_links(page):
+    base = site_base(page)
     found = []
+    seen = set()
     for sel in LINK_SELECTORS:
         try:
             links = page.locator(sel)
@@ -96,24 +123,77 @@ def job_links(page):
             continue
         for i in range(count):
             try:
-                full = full_link(links.nth(i).get_attribute("href"))
+                full = full_link(links.nth(i).get_attribute("href"), base)
             except Exception:
                 continue
-            if full and is_job_link(full) and full not in found:
-                found.append(full)
+            if not (full and is_job_link(full)):
+                continue
+            link = canonical_job_url(full, base)
+            key = job_key(link) or link
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(link)
     if not found:
         # Job cards may have the job id in a data attribute only.
         try:
             cards = page.locator("[data-jk]")
             for i in range(min(cards.count(), 30)):
                 jk = cards.nth(i).get_attribute("data-jk")
-                if jk:
-                    full = f"{BASE}/viewjob?jk={jk}"
-                    if full not in found:
-                        found.append(full)
+                if jk and jk not in seen:
+                    seen.add(jk)
+                    found.append(f"{base}/viewjob?jk={jk}")
         except Exception:
             pass
     return found
+
+
+def link_candidates(page, limit=60):
+    """Every link on the page as (text, url). Gemini looks at this when stuck."""
+    base = site_base(page)
+    out = []
+    seen = set()
+    try:
+        anchors = page.locator("a[href]")
+        for i in range(min(anchors.count(), 200)):
+            a = anchors.nth(i)
+            try:
+                href = full_link(a.get_attribute("href"), base)
+                if not href or href.startswith("javascript"):
+                    continue
+                text = " ".join((a.inner_text() or "").split())[:90]
+            except Exception:
+                continue
+            key = canonical_job_url(href, base) if is_job_link(href) else href
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((text or "(no text)", key))
+            if len(out) >= limit:
+                break
+    except Exception:
+        pass
+    return out
+
+
+def ai_pick_links(page):
+    """When the fixed rules find nothing, let Gemini choose the job links."""
+    pairs = link_candidates(page)
+    if not pairs:
+        return []
+    options = [f"{text} | {url}" for text, url in pairs]
+    picks = llm.pick(
+        "This is an Indeed search results page. Pick the links that open one job "
+        "post (the job title links). Do not pick ads, company pages, sign-in, "
+        "filters, or 'see more' links.",
+        options,
+    )
+    chosen = []
+    for i in picks:
+        url = pairs[i][1]
+        if url not in chosen:
+            chosen.append(url)
+    return chosen
 
 
 DESCRIPTION_SELECTORS = [
@@ -159,6 +239,50 @@ def read_job(page):
     return title, company, description
 
 
+def open_job_post(page, link):
+    """Go to one job link and read it. Returns (title, company, description).
+
+    Returns (None, None, None) if the user stopped at a block screen.
+    """
+    page.goto(link, wait_until="domcontentloaded")
+    wait(2, 4)
+
+    why = blocked_reason(page)
+    if why:
+        if not ask_user_to_unblock(page, why, link):
+            return None, None, None
+
+    try:
+        page.wait_for_selector(
+            "#jobDescriptionText, [data-testid='jobDescription'], "
+            "[class*='jobDescription']",
+            timeout=6000,
+        )
+    except Exception:
+        pass
+
+    return read_job(page)
+
+
+def save_job(page, link, saved, limit):
+    """Try one link. Return the new saved count, or None if the user stopped."""
+    print(f"  open: {link}")
+    title, company, description = open_job_post(page, link)
+    if title is None:
+        return None
+    if not description:
+        print("  skip: no description found")
+        print(f"    address: {page.url}")
+        print(f"    title: {page.title()}")
+        print(f"    text: {page_text(page, 300)}")
+        return saved
+    upsert_job(link, title, company, description)
+    saved += 1
+    print(f"  [{saved}] {title} @ {company}")
+    wait(2, 5)
+    return saved
+
+
 def collect(max_jobs=None, searches=None):
     """Collect job posts and save them to jobs.db. Returns the number saved."""
     limit = max_jobs or config.MAX_PER_RUN
@@ -178,13 +302,15 @@ def collect(max_jobs=None, searches=None):
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
             for keywords, location in searches:
+                search = search_url(keywords, location)
+                before = saved
                 print(f"Search: {keywords!r} in {location!r}")
-                page.goto(search_url(keywords, location), wait_until="domcontentloaded")
+                page.goto(search, wait_until="domcontentloaded")
                 wait(2, 4)
 
                 why = blocked_reason(page)
                 if why:
-                    if not ask_user_to_unblock(page, why, search_url(keywords, location)):
+                    if not ask_user_to_unblock(page, why, search):
                         return saved
 
                 links = job_links(page)
@@ -192,45 +318,36 @@ def collect(max_jobs=None, searches=None):
                     # The page may still be loading. Wait and look once more.
                     wait(3, 5)
                     links = job_links(page)
-                print(f"  found {len(links)} job links")
+                print(f"  found {len(links)} job links (site: {site_base(page)})")
                 if not links:
                     print(f"  page address: {page.url}")
                     print(f"  page title: {page.title()}")
                     print(f"  page text: {page_text(page)}")
-                    print("  No job links. Look at the bot's screen to see why.")
 
                 for link in links:
                     if saved >= limit:
                         break
-                    page.goto(link, wait_until="domcontentloaded")
+                    result = save_job(page, link, saved, limit)
+                    if result is None:
+                        return saved
+                    saved = result
+
+                if saved == before and saved < limit:
+                    # Fixed rules found no good job. Let Gemini look at the page.
+                    print("  [ai] no job saved from fixed rules. Asking Gemini...")
+                    page.goto(search, wait_until="domcontentloaded")
                     wait(2, 4)
-
-                    why = blocked_reason(page)
-                    if why:
-                        if not ask_user_to_unblock(page, why, link):
+                    picked = ai_pick_links(page)
+                    print(f"  [ai] Gemini picked {len(picked)} link(s)")
+                    for link in picked:
+                        if saved >= limit:
+                            break
+                        if link in links:
+                            continue
+                        result = save_job(page, link, saved, limit)
+                        if result is None:
                             return saved
-
-                    try:
-                        page.wait_for_selector(
-                            "#jobDescriptionText, [data-testid='jobDescription'], "
-                            "[class*='jobDescription']",
-                            timeout=6000,
-                        )
-                    except Exception:
-                        pass
-
-                    title, company, description = read_job(page)
-                    if not description:
-                        print("  skip: no description found")
-                        print(f"    address: {page.url}")
-                        print(f"    title: {page.title()}")
-                        print(f"    text: {page_text(page, 300)}")
-                        continue
-
-                    upsert_job(link, title, company, description)
-                    saved += 1
-                    print(f"  [{saved}] {title} @ {company}")
-                    wait(2, 5)
+                        saved = result
         finally:
             ctx.close()
 
