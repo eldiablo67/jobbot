@@ -58,3 +58,37 @@ def ask_json(prompt, system=""):
         if not match:
             raise ValueError(f"No JSON in model reply: {text[:200]}")
         return json.loads(match.group(0))
+
+
+def pick(question, options):
+    """Ask Gemini to choose from a numbered list. Return the chosen positions (0-based).
+
+    Used when the fixed steps do not find the right link or button on a page.
+    """
+    if not options:
+        return []
+    numbered = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(options))
+    prompt = (
+        f"{question}\n\nChoices:\n{numbered}\n\n"
+        'Reply with only JSON: {"picks": [numbers of the best choices]}'
+    )
+    try:
+        data = ask_json(
+            prompt,
+            system="You pick the best choices from a numbered list. Reply with only JSON.",
+        )
+    except Exception as exc:
+        print(f"  [ai] could not get an answer: {exc}")
+        return []
+    raw = data.get("picks", [])
+    if not isinstance(raw, list):
+        raw = [raw]
+    chosen = []
+    for item in raw:
+        try:
+            i = int(item) - 1
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < len(options) and i not in chosen:
+            chosen.append(i)
+    return chosen
