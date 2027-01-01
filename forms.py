@@ -1,0 +1,272 @@
+"""Browser actions for the apply form: open the job, click Apply, fill fields, submit.
+
+Selectors live in config.py. Indeed changes its pages often, so if a step does
+not find its button, print what you see in the browser and update the selector.
+"""
+
+import random
+import time
+
+from playwright.sync_api import sync_playwright
+
+import config
+
+CONTINUE_TEXTS = [
+    "Continue",
+    "Next",
+    "Save and continue",
+    "Review your application",
+    "Review",
+]
+SUBMIT_TEXTS = [
+    "Submit your application",
+    "Submit application",
+    "Submit",
+]
+APPLY_SELECTORS = [
+    "button#indeedApplyButton",
+    "a#indeedApplyButton",
+    "button:has-text('Apply now')",
+    "a:has-text('Apply now')",
+    "button:has-text('Apply on company site')",
+    "a:has-text('Apply on company site')",
+    "button:has-text('Apply')",
+    "a:has-text('Apply')",
+]
+
+BLOCK_WORDS = (
+    "captcha",
+    "verify you are human",
+    "unusual traffic",
+    "security check",
+    "enter your password",
+    "sign in to continue",
+)
+
+
+def wait(a=1.0, b=2.5, verbose=True):
+    time.sleep(random.uniform(a, b))
+
+
+def parse_profile():
+    """Read profile.txt lines like 'Email: me@example.com' into a dict."""
+    fields = {}
+    if not config.PROFILE_PATH.exists():
+        return fields
+    for line in config.PROFILE_PATH.read_text(encoding="utf-8").splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            key = key.strip().lower()
+            value = value.strip()
+            if key and value:
+                fields[key] = value
+    return fields
+
+
+def value_for(hint, profile, letter):
+    """Pick a profile value for a form field from its label/name/placeholder."""
+    h = hint.lower()
+    name = profile.get("name", "")
+    parts = name.split(" ", 1)
+
+    if any(w in h for w in ("first name", "given name")):
+        return parts[0] if parts else ""
+    if any(w in h for w in ("last name", "family name", "surname")):
+        return parts[1] if len(parts) > 1 else ""
+    if "email" in h:
+        return profile.get("email", "")
+    if "phone" in h or "mobile" in h:
+        return profile.get("phone", "")
+    if "linkedin" in h:
+        return profile.get("linkedin", "")
+    if any(w in h for w in ("website", "portfolio", "github")):
+        return profile.get("website", "")
+    if "cover letter" in h or "why are you" in h or "why do you" in h:
+        return letter
+    if "years" in h:
+        return profile.get("years of experience", "")
+    if any(w in h for w in ("city", "location", "where are you located")):
+        return profile.get("location", "")
+    if "zip" in h or "postal" in h:
+        return profile.get("zip", "")
+    if "resume" in h or "cv" in h:
+        return letter
+    if h in ("name",) or "full name" in h or "your name" in h:
+        return name
+    return ""
+
+
+class FormsSession:
+    """One browser session shared by fill_forms and submit."""
+
+    def __init__(self):
+        self._pw = None
+        self.ctx = None
+        self.pages = {}  # job url -> page
+
+    def start(self):
+        if self.ctx is not None:
+            return
+        self._pw = sync_playwright().start()
+        self.ctx = self._pw.chromium.launch_persistent_context(
+            config.PROFILE_DIR,
+            headless=config.HEADLESS,
+            viewport={"width": 1280, "height": 900},
+            args=["--no-sandbox"],
+        )
+        wait(1, 2)
+
+    def close(self):
+        try:
+            if self.ctx:
+                self.ctx.close()
+        finally:
+            if self._pw:
+                self._pw.stop()
+            self.ctx = None
+            self._pw = None
+            self.pages = {}
+
+    def blocked_reason(self, page):
+        url = page.url.lower()
+        if "/login" in url or "/auth" in url:
+            return "login page"
+        try:
+            body = page.locator("body").inner_text(timeout=5000)[:4000].lower()
+        except Exception:
+            return None
+        for word in BLOCK_WORDS:
+            if word in body:
+                return word
+        return None
+
+    def open_job(self, url):
+        self.start()
+        page = self.ctx.new_page()
+        page.goto(url, wait_until="domcontentloaded")
+        wait(1.5, 3)
+        return page
+
+    def click_apply(self, page):
+        """Click the Apply button. Return the tab where the form opened."""
+        for sel in APPLY_SELECTORS:
+            try:
+                btn = page.locator(sel).first
+                if btn.count() and btn.is_visible():
+                    old_count = len(self.ctx.pages)
+                    btn.click()
+                    wait(2, 4)
+                    if len(self.ctx.pages) > old_count:
+                        return self.ctx.pages[-1]
+                    return page
+            except Exception:
+                continue
+        return page
+
+    def fill_page(self, page, profile, letter):
+        """Fill every visible empty text field we can match."""
+        filled = 0
+        elements = page.locator("input, textarea")
+        for i in range(elements.count()):
+            el = elements.nth(i)
+            try:
+                if not el.is_visible() or el.is_disabled():
+                    continue
+                kind = (el.get_attribute("type") or "text").lower()
+                if kind in ("file", "hidden", "submit", "button", "checkbox", "radio"):
+                    if kind == "file":
+                        if config.RESUME_PATH and config.RESUME_PATH.exists():
+                            el.set_input_files(str(config.RESUME_PATH))
+                            print("  [fill] uploaded resume")
+                        else:
+                            print("  [fill] no resume file. Expect the Indeed saved resume.")
+                    continue
+                if el.input_value().strip():
+                    continue
+                hint = " ".join(
+                    filter(
+                        None,
+                        [
+                            el.get_attribute("aria-label"),
+                            el.get_attribute("placeholder"),
+                            el.get_attribute("name"),
+                            el.get_attribute("id"),
+                        ],
+                    )
+                )
+                try:
+                    label_text = el.evaluate(
+                        "e => e.labels ? Array.from(e.labels).map(l => l.innerText).join(' ') : ''"
+                    )
+                    hint = f"{hint} {label_text}"
+                except Exception:
+                    pass
+                value = value_for(hint, profile, letter)
+                if value:
+                    el.fill(value)
+                    filled += 1
+                    print(f"  [fill] {hint.strip()[:60]!r} -> {value[:40]!r}")
+            except Exception as exc:
+                print(f"  [fill] skipped one field: {exc}")
+        return filled
+
+    def _button(self, page, texts):
+        for text in texts:
+            loc = page.get_by_role("button", name=text)
+            try:
+                if loc.count() and loc.first.is_visible():
+                    return loc.first
+            except Exception:
+                continue
+        return None
+
+    def fill_steps(self, page, profile, letter):
+        """Fill fields and click Continue/Next until the final Submit button shows."""
+        for step in range(config.MAX_APPLY_STEPS):
+            why = self.blocked_reason(page)
+            if why:
+                return ("blocked", why)
+
+            self.fill_page(page, profile, letter)
+
+            submit_btn = self._button(page, SUBMIT_TEXTS)
+            if submit_btn is not None:
+                return ("ready", None)
+
+            cont = self._button(page, CONTINUE_TEXTS)
+            if cont is None:
+                return ("no_button", "no Continue/Next/Submit button found")
+            cont.click()
+            wait(1.5, 3)
+        return ("too_many_steps", f"stopped after {config.MAX_APPLY_STEPS} steps")
+
+    def click_submit(self, page):
+        why = self.blocked_reason(page)
+        if why:
+            return ("blocked", why)
+        btn = self._button(page, SUBMIT_TEXTS)
+        if btn is None:
+            return ("no_button", "no Submit button found")
+        btn.click()
+        wait(2, 4)
+        why = self.blocked_reason(page)
+        if why:
+            return ("blocked", why)
+        return ("submitted", None)
+
+
+_session = None
+
+
+def get_session():
+    global _session
+    if _session is None:
+        _session = FormsSession()
+    return _session
+
+
+def close_session():
+    global _session
+    if _session is not None:
+        _session.close()
+        _session = None
