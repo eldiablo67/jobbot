@@ -1,6 +1,8 @@
 """Step 1 and 2: open Indeed in a real browser, collect job posts, save them."""
 
+import json
 import random
+import re
 import time
 import urllib.parse
 
@@ -117,6 +119,15 @@ def job_links(page):
     return found
 
 
+DESCRIPTION_SELECTORS = [
+    "#jobDescriptionText",
+    "[data-testid='jobDescription']",
+    "[data-testid='jobsearch-JobComponent-description']",
+    "div.jobsearch-jobDescriptionText",
+    "[class*='jobDescription']",
+]
+
+
 def read_job(page):
     title_el = page.locator("h1").first
     title = title_el.inner_text().strip() if title_el.count() else "unknown"
@@ -126,8 +137,28 @@ def read_job(page):
     ).first
     company = company_el.inner_text().strip() if company_el.count() else "unknown"
 
-    desc_el = page.locator("#jobDescriptionText")
-    description = desc_el.inner_text().strip() if desc_el.count() else ""
+    description = ""
+    for sel in DESCRIPTION_SELECTORS:
+        try:
+            el = page.locator(sel).first
+            if el.count():
+                description = el.inner_text().strip()
+                if description:
+                    break
+        except Exception:
+            continue
+
+    if not description:
+        # The text may sit in the page's embedded data instead.
+        try:
+            html = page.content()
+            match = re.search(r'"jobDescription"\s*:\s*"((?:[^"\\]|\\.)*)"', html)
+            if match:
+                text = json.loads('"' + match.group(1) + '"')
+                description = " ".join(re.sub(r"<[^>]+>", " ", text).split())
+        except Exception:
+            pass
+
     return title, company, description
 
 
@@ -180,9 +211,21 @@ def collect(max_jobs=None, searches=None):
                         if not ask_user_to_unblock(page, why, link):
                             return saved
 
+                    try:
+                        page.wait_for_selector(
+                            "#jobDescriptionText, [data-testid='jobDescription'], "
+                            "[class*='jobDescription']",
+                            timeout=6000,
+                        )
+                    except Exception:
+                        pass
+
                     title, company, description = read_job(page)
                     if not description:
                         print("  skip: no description found")
+                        print(f"    address: {page.url}")
+                        print(f"    title: {page.title()}")
+                        print(f"    text: {page_text(page, 300)}")
                         continue
 
                     upsert_job(link, title, company, description)
