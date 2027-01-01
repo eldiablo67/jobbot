@@ -236,6 +236,20 @@ def read_job(page):
         except Exception:
             pass
 
+    if not description:
+        # Last try: use the page text, but not if it is a block or 404 page.
+        text = page_text(page, 6000)
+        low = text.lower()
+        bad = (
+            "we can't find this page",
+            "this page doesn't exist",
+            "just a moment",
+            "verify you are human",
+            "captcha",
+        )
+        if len(text) > 400 and not any(part in low for part in bad):
+            description = text
+
     return title, company, description
 
 
