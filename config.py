@@ -53,6 +53,38 @@ MAX_TOP = 5
 # Browser profile folder. You log in to Indeed once by hand in this browser.
 PROFILE_DIR = str(HERE / "browser_profile")
 
+
+def unlock_profile():
+    """Remove old lock files the browser leaves when a run stops or a container dies.
+
+    The browser puts a lock file in the profile folder. If an old run left it
+    there, the next run fails with "profile appears to be in use".
+    """
+    import socket
+
+    lock = os.path.join(PROFILE_DIR, "SingletonLock")
+    stale = True
+    try:
+        if os.path.islink(lock):
+            host, _, pid = os.readlink(lock).rpartition("-")
+            if (
+                host == socket.gethostname()
+                and pid.isdigit()
+                and os.path.exists("/proc/" + pid)
+            ):
+                stale = False
+    except OSError:
+        pass
+    if not stale:
+        return
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        path = os.path.join(PROFILE_DIR, name)
+        try:
+            if os.path.lexists(path):
+                os.unlink(path)
+        except OSError:
+            pass
+
 # Set to True to run the browser hidden. Keep False at first so you can see it work.
 HEADLESS = False
 
