@@ -257,8 +257,10 @@ def node_fill_forms(state):
             page = session.open_job(job["url"])
             why = session.blocked_reason(page)
             if why:
-                print(f"[fill_forms] STOP: hit {why}. Log in by hand in the browser, then run again.")
-                break
+                # Stop here and wait. You sign in on the bot's screen.
+                if not session.pause_for_user(page, why, job["url"]):
+                    break
+                page = session.open_job(job["url"])
             page = session.click_apply(page)
             status, detail = session.fill_steps(page, profile, letter)
             if status == "ready":
@@ -266,7 +268,7 @@ def node_fill_forms(state):
                 prepared.append(job)
                 print("[fill_forms] form filled. Waiting for your submit (or auto-submit).")
             elif status == "blocked":
-                print(f"[fill_forms] STOP: hit {detail} on the apply form. Log in by hand and run again.")
+                print(f"[fill_forms] stopped at {detail} and could not continue.")
                 break
             else:
                 print(f"[fill_forms] could not reach the Submit screen: {detail}")
@@ -303,7 +305,7 @@ def node_submit(state):
             done += 1
             print(f"[submit] submitted: {job['title']} @ {job['company']}")
         elif status == "blocked":
-            print(f"[submit] STOP: hit {detail}. Log in by hand and run again.")
+            print(f"[submit] stopped at {detail} and could not continue.")
             break
         else:
             print(f"[submit] could not submit {job['title']}: {detail}")
