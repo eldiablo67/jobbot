@@ -1,31 +1,150 @@
 """Gemini helper for the LangGraph version."""
 
 import json
+import os
 import re
+import urllib.parse
+import urllib.request
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 import config
 
+# Tried in order if we cannot get the model list from Google.
+FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+]
 
-def get_llm(temperature=0.0):
+_models_cache = None   # model names Google lists for this key
+_dead = set()          # model names that failed with "not found"
+_announced = None      # last model name we printed
+
+
+def os_environ_key():
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def get_key():
     key = config.GEMINI_API_KEY or os_environ_key()
     if not key:
         raise RuntimeError(
             "Missing Gemini key. Put it in gemini_key.txt next to the bot, "
             "or set GEMINI_API_KEY in your terminal."
         )
+    return key
+
+
+def list_models(key):
+    """Ask Google which Gemini models this key can use right now."""
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models?key="
+        + urllib.parse.quote(key, safe="")
+    )
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        print(f"  [ai] could not list Gemini models: {exc}")
+        return []
+    names = []
+    for item in data.get("models", []):
+        methods = item.get("supportedGenerationMethods") or []
+        name = (item.get("name") or "").replace("models/", "")
+        if methods and "generateContent" not in methods:
+            continue
+        if name.startswith("gemini"):
+            names.append(name)
+    return names
+
+
+def _model_score(name):
+    """Higher is better. Prefer fast, cheap flash models, newest first."""
+    low = name.lower()
+    bad = (
+        "image", "tts", "audio", "embedding", "robotics",
+        "computer-use", "veo", "native-audio", "learnlm",
+    )
+    if any(word in low for word in bad):
+        return -100
+    score = 0
+    if "flash" in low:
+        score += 20
+    if "lite" in low:
+        score += 4
+    if "preview" in low or "exp" in low:
+        score -= 5
+    if "latest" in low:
+        score += 2
+    ver = re.search(r"gemini-(\d+)(?:\.(\d+))?", low)
+    if ver:
+        score += (int(ver.group(1)) * 10 + int(ver.group(2) or 0)) / 100.0
+    return score
+
+
+def known_models():
+    global _models_cache
+    if _models_cache is None:
+        _models_cache = list_models(get_key())
+    return _models_cache
+
+
+def choose_model():
+    names = [n for n in known_models() if n not in _dead]
+    if names:
+        names.sort(key=_model_score, reverse=True)
+        return names[0]
+    for name in [config.GEMINI_MODEL] + FALLBACK_MODELS:
+        if name and name not in _dead:
+            return name
+    return config.GEMINI_MODEL or FALLBACK_MODELS[0]
+
+
+def get_llm(temperature=0.0, model=None):
     return ChatGoogleGenerativeAI(
-        model=config.GEMINI_MODEL,
-        google_api_key=key,
+        model=model or choose_model(),
+        google_api_key=get_key(),
         temperature=temperature,
     )
 
 
-def os_environ_key():
-    import os
+def _model_gone(exc):
+    text = str(exc)
+    low = text.lower()
+    return any(
+        part in low
+        for part in (
+            "not_found",
+            "not found",
+            "no longer available",
+            "not available",
+            "does not exist",
+        )
+    )
 
-    return os.environ.get("GEMINI_API_KEY", "")
+
+def _invoke(messages, temperature=0.0):
+    """Call Gemini. If Google says the model is gone, pick another and retry."""
+    global _announced
+    last = None
+    for _ in range(4):
+        model = choose_model()
+        try:
+            reply = get_llm(temperature, model=model).invoke(messages)
+        except Exception as exc:
+            if not _model_gone(exc):
+                raise
+            _dead.add(model)
+            last = exc
+            print(f"  [ai] model {model} is not usable, trying another...")
+            continue
+        if _announced != model:
+            _announced = model
+            print(f"  [ai] using Gemini model: {model}")
+        return reply
+    raise last if last else RuntimeError("No working Gemini model found")
 
 
 def _text(reply):
@@ -45,7 +164,7 @@ def ask_text(prompt, system=""):
     if system:
         messages.append(("system", system))
     messages.append(("human", prompt))
-    reply = get_llm().invoke(messages)
+    reply = _invoke(messages)
     return _text(reply).strip()
 
 
