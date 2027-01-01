@@ -159,11 +159,52 @@ class FormsSession:
                     return target
             except Exception:
                 continue
+        # Fixed selectors did not match. Ask Gemini which button opens the form.
+        btn = self._ai_button(page, "open the job application form (Apply)")
+        if btn is not None:
+            try:
+                old_count = len(self.ctx.pages)
+                btn.click()
+                wait(2, 4)
+                target = self.ctx.pages[-1] if len(self.ctx.pages) > old_count else page
+                why = self.blocked_reason(target)
+                if why:
+                    if not self.pause_for_user(target, why):
+                        return target
+                    why = self.blocked_reason(target)
+                    if why:
+                        return target
+                return target
+            except Exception:
+                pass
         return page
+
+    def _ai_answers(self, questions, profile, letter):
+        """Ask Gemini to answer form questions the fixed rules did not know."""
+        numbered = "\n".join(f"{i + 1}. {q}" for i, q in enumerate(questions))
+        system = (
+            "You help fill a job application form. Use only facts from the PROFILE "
+            "and COVER LETTER. If the answer is not in them, use an empty string. "
+            'Reply with only JSON like {"answers": ["...", ""]} in the same order.'
+        )
+        prompt = (
+            f"PROFILE:\n{profile}\n\nCOVER LETTER:\n{letter[:2000]}\n\n"
+            f"QUESTIONS:\n{numbered}"
+        )
+        try:
+            data = llm.ask_json(prompt, system=system)
+        except Exception as exc:
+            print(f"  [ai] could not get answers: {exc}")
+            return []
+        answers = data.get("answers", [])
+        if not isinstance(answers, list):
+            answers = [answers]
+        return [str(a).strip() if a is not None else "" for a in answers]
 
     def fill_page(self, page, profile, letter):
         """Fill every visible empty text field we can match."""
         filled = 0
+        unfilled = []
         elements = page.locator("input, textarea")
         for i in range(elements.count()):
             el = elements.nth(i)
@@ -204,8 +245,23 @@ class FormsSession:
                     el.fill(value)
                     filled += 1
                     print(f"  [fill] {hint.strip()[:60]!r} -> {value[:40]!r}")
+                else:
+                    unfilled.append((el, hint.strip()[:200]))
             except Exception as exc:
                 print(f"  [fill] skipped one field: {exc}")
+
+        if unfilled:
+            print(f"  [ai] asking Gemini about {len(unfilled)} field(s)...")
+            answers = self._ai_answers([h for _, h in unfilled], profile, letter)
+            for (el, hint), answer in zip(unfilled, answers):
+                if not answer:
+                    continue
+                try:
+                    el.fill(answer)
+                    filled += 1
+                    print(f"  [ai] {hint[:60]!r} -> {answer[:40]!r}")
+                except Exception as exc:
+                    print(f"  [ai] could not fill {hint[:40]!r}: {exc}")
         return filled
 
     def _button(self, page, texts):
