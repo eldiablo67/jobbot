@@ -7,6 +7,7 @@ in Terminal. The bot checks again and continues.
 
 import random
 import time
+from pathlib import Path
 
 CAPTCHA_SELECTORS = [
     "iframe[src*='captcha']",
@@ -83,6 +84,17 @@ def needs_you(page):
     return None
 
 
+def save_screen(page):
+    """Save a picture of the bot's screen so you can drag it into the chat."""
+    try:
+        path = Path(__file__).parent / "paused.png"
+        page.screenshot(path=str(path))
+        print(f"Saved a picture of the bot's screen: {path}")
+        print("Drag paused.png into the chat to show me what is on the screen.")
+    except Exception:
+        pass
+
+
 def pause_for_user(page, why, reload_url=None):
     """Keep the browser open until you fix it on the bot's screen.
 
@@ -95,6 +107,7 @@ def pause_for_user(page, why, reload_url=None):
         print(f"PAUSED: hit {why}.")
         print("Look at the bot's screen: http://localhost:6080/vnc.html")
         print("Log in to Indeed or solve the captcha there by hand.")
+        save_screen(page)
         try:
             input("Then press Enter here to continue: ")
         except EOFError:

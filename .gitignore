@@ -5,6 +5,7 @@ jobs.db
 profile.txt
 resume.pdf
 resume.docx
+paused.png
 
 # Python junk
 __pycache__/
