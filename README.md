@@ -41,8 +41,10 @@ Git ignores them.
 2. Install the packages:
    `pip install -r requirements.txt`
    `playwright install chromium`
-3. Get a free Gemini key from https://aistudio.google.com/apikey and run:
-   `export GEMINI_API_KEY="your-key"`
+3. Get a free Gemini key from https://aistudio.google.com/apikey and save it
+   in a file named `gemini_key.txt` in the jobbot folder:
+   `echo "your-key" > gemini_key.txt`
+   (Or run `export GEMINI_API_KEY="your-key"`.)
 4. Fill in `profile.txt` with your details and resume text.
 5. Change `SEARCHES` in `config.py` to the jobs and places you want.
 
@@ -72,8 +74,7 @@ for that run only.
 
 - On the first run a browser opens. Log in to Indeed by hand once. The bot
   reuses that login from `browser_profile/`.
-- If it hits a login page, captcha, or security check, it pauses and asks you to
-  fix it on the bot's screen, then press Enter.
+- If it hits a login page, captcha, or security check, it stops and prints why.
 - Cover letters are saved in the `letters/` folder.
 
 ## Run with Docker (no Python on your Mac)
@@ -86,8 +87,11 @@ You need Docker Desktop installed and running.
 ```
 cd ~/Desktop/jobbot
 docker build -t jobbot .
-docker run --rm -it -p 6080:6080 -e GEMINI_API_KEY="your-key" -v "$PWD":/app jobbot
+docker run --rm -it -p 6080:6080 -v "$PWD":/app jobbot
 ```
+
+Your Gemini key is saved in `gemini_key.txt` in the jobbot folder, so you do not need `-e GEMINI_API_KEY=...` each time.
+`gemini_key.txt` is on your Mac only and is not saved to GitHub.
 
 4. Open http://localhost:6080/vnc.html in Safari or Chrome. That page shows the bot's screen.
 5. Log in to Indeed by hand once in that page, and solve any captcha.
