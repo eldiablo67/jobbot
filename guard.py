@@ -32,6 +32,18 @@ BLOCK_WORDS = (
     "performing security verification",
     "enter your password",
     "sign in to continue",
+    "just a moment",
+    "additional verification required",
+    "troubleshooting cloudflare",
+    "ray id",
+)
+
+BLOCK_TITLES = (
+    "just a moment",
+    "attention required",
+    "security check",
+    "access denied",
+    "sign in",
 )
 
 
@@ -54,6 +66,13 @@ def needs_you(page):
                 return "captcha"
         except Exception:
             continue
+    try:
+        title = page.title().lower()
+    except Exception:
+        title = ""
+    for word in BLOCK_TITLES:
+        if word in title:
+            return f"security check ({word})"
     try:
         body = page.locator("body").inner_text(timeout=5000)[:4000].lower()
     except Exception:
